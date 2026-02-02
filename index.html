@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>跳一跳：硬核崩刀版</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #d1d5db; font-family: 'Arial', sans-serif; user-select: none; -webkit-user-select: none; }
+        
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex; flex-direction: column; justify-content: space-between;
+            z-index: 10;
+        }
+        
+        #header { padding: 40px; text-align: center; }
+        #progress-pill {
+            background: rgba(55, 65, 81, 0.9); color: #fff;
+            padding: 8px 24px; border-radius: 30px;
+            font-size: 16px; font-weight: bold;
+            display: inline-block;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.15);
+            backdrop-filter: blur(5px);
+        }
+        #step-num { color: #81C784; font-size: 24px; margin: 0 5px; font-family: monospace; }
+
+        #tips {
+            text-align: center; color: #555; font-size: 15px; padding-bottom: 60px;
+            font-weight: bold; opacity: 0.7; letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+
+        .modal {
+            display: none; position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(255, 255, 255, 0.95); 
+            padding: 40px; border-radius: 16px;
+            box-shadow: 0 30px 80px rgba(0,0,0,0.2);
+            text-align: center; pointer-events: auto; min-width: 260px;
+            z-index: 20;
+            backdrop-filter: blur(10px);
+        }
+        
+        button {
+            background: #4B5563; color: white; border: none; padding: 12px 36px;
+            font-size: 16px; border-radius: 8px; cursor: pointer; margin-top: 25px;
+            transition: all 0.2s; font-weight: bold;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        button:active { background: #1F2937; transform: translateY(2px); box-shadow: 0 2px 3px rgba(0,0,0,0.1); }
+        
+        h2 { margin-top: 0; color: #1F2937; }
+        p { color: #6B7280; }
+        
+        .warning-text { color: #D32F2F; font-size: 14px; margin-top: 5px; font-weight: bold; animation: pulse 2s infinite; }
+        @keyframes pulse { 0% { opacity: 0.7; } 50% { opacity: 1; } 100% { opacity: 0.7; } }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="header">
+            <div id="progress-pill">距离终点 <span id="step-num">50</span> 步</div>
+            <div class="warning-text" id="warning-msg">注意：铁块会崩断刀刃！</div>
+        </div>
+        <div id="tips">按住蓄力 · 跳过铁块</div>
+    </div>
+
+    <div id="game-over" class="modal">
+        <h2 id="fail-title">哎呀！掉下去了</h2>
+        <p id="fail-desc" style="margin-bottom: 10px;"></p>
+        <button onclick="restartGame()">再试一次</button>
+    </div>
+
+    <div id="victory-modal" class="modal">
+        <h2 style="color:#2E7D32;">🎉 完美通关 🎉</h2>
+        <p>刀法如神</p>
+        <button onclick="restartGame()">重新开始</button>
+    </div>
+
+<script>
+    const CONFIG = {
+        baseSize: 16,
+        baseHeight: 10, 
+        knifeScale: 0.9,
+        maxPower: 38,
+        speed: 0.14,
+        jumpHeight: 32,
+        flipHeight: 8, 
+        flipSpeed: 0.3, 
+        targetStep: 50
+    };
+
+    let scene, camera, renderer;
+    let knife, knifeBody;
+    let platforms = [];
+    let particles = []; // 普通粒子 (果汁)
+    let sparks = [];    // 火花粒子 (金属)
+    let fragments = []; // 碎片 (断刀)
+    let platformIndex = 0;
+    
+    let state = 'ready'; 
+    let power = 0;
+    let pressStartTime = 0;
+    let jumpStartTime = 0;
+    let shakeIntensity = 0; // 震动强度
+    
+    let startPos = new THREE.Vector3();
+    let targetPos = new THREE.Vector3();
+    let cameraLookAt = new THREE.Vector3();
+
+    const stepNumEl = document.getElementById('step-num');
+    const gameOverEl = document.getElementById('game-over');
+    const victoryEl = document.getElementById('victory-modal');
+    const failTitleEl = document.getElementById('fail-title');
+    const failDescEl = document.getElementById('fail-desc');
+
+    function init() {
+        scene = new THREE.Scene();
+        const bgColor = 0xd1d5db; 
+        scene.background = new THREE.Color(bgColor); 
+        scene.fog = new THREE.Fog(bgColor, 30, 250);
+
+        camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(-45, 60, 45); 
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap; 
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.8)); 
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.4);
+        dirLight.position.set(-30, 80, 40); 
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 2048; 
+        dirLight.shadow.mapSize.height = 2048;
+        dirLight.shadow.bias = -0.0005; 
+        const d = 100;
+        dirLight.shadow.camera.left = -d; dirLight.shadow.camera.right = d;
+        dirLight.shadow.camera.top = d; dirLight.shadow.camera.bottom = -d;
+        scene.add(dirLight);
+
+        const groundGeo = new THREE.PlaneGeometry(3000, 3000);
+        const groundMat = new THREE.MeshLambertMaterial({ color: 0xc4c7cc }); 
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.position.y = 0;
+        ground.receiveShadow = true; 
+        scene.add(ground);
+
+        restartGame();
+
+        window.addEventListener('mousedown', handleStart);
+        window.addEventListener('touchstart', handleStart, {passive: false});
+        window.addEventListener('mouseup', handleEnd);
+        window.addEventListener('touchend', handleEnd);
+        window.addEventListener('resize', onWindowResize);
+
+        animate();
+    }
+
+    function createKnife() {
+        if(knife) scene.remove(knife);
+        knife = new THREE.Group();
+        knifeBody = new THREE.Group(); 
+        knife.add(knifeBody);
+
+        // 刀片
+        const bladeMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.5, 8, 12), bladeMat);
+        blade.position.set(0, -2, 2); 
+        blade.castShadow = true;
+        blade.name = 'blade'; // 标记名称，方便后续查找
+        knifeBody.add(blade);
+
+        // 刀柄
+        const handleMat = new THREE.MeshLambertMaterial({ color: 0x374151 });
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 7, 16), handleMat);
+        handle.rotation.x = Math.PI / 2;
+        handle.position.set(0, 2, -4); 
+        handle.castShadow = true;
+        handle.name = 'handle';
+        knifeBody.add(handle);
+
+        // 护手
+        const bolster = new THREE.Mesh(new THREE.BoxGeometry(0.7, 2, 1), new THREE.MeshLambertMaterial({ color: 0x9CA3AF }));
+        bolster.position.set(0, 2, -0.6);
+        bolster.name = 'bolster';
+        knifeBody.add(bolster);
+
+        knife.position.y = CONFIG.baseHeight; 
+        knifeBody.position.y = 5; 
+        knife.scale.set(CONFIG.knifeScale, CONFIG.knifeScale, CONFIG.knifeScale);
+        
+        scene.add(knife);
+    }
+
+    // === 碎片系统：用于崩刀效果 ===
+    class Fragment {
+        constructor(mesh, velocity, rotVelocity) {
+            this.mesh = mesh;
+            this.velocity = velocity;
+            this.rotVelocity = rotVelocity;
+            scene.add(this.mesh);
+        }
+        update() {
+            this.velocity.y -= 0.04; // 重力
+            this.mesh.position.add(this.velocity);
+            this.mesh.rotation.x += this.rotVelocity.x;
+            this.mesh.rotation.y += this.rotVelocity.y;
+            this.mesh.rotation.z += this.rotVelocity.z;
+            return this.mesh.position.y > -50;
+        }
+    }
+
+    // === 火花粒子：金属撞击 ===
+    class Spark {
+        constructor(pos) {
+            this.mesh = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), new THREE.MeshBasicMaterial({color: 0xFFEB3B}));
+            this.mesh.position.copy(pos);
+            // 随机向四面八方飞溅
+            const angle = Math.random() * Math.PI * 2;
+            const speed = Math.random() * 0.8 + 0.5;
+            this.velocity = new THREE.Vector3(Math.cos(angle)*speed, Math.random()*0.8 + 0.5, Math.sin(angle)*speed);
+            scene.add(this.mesh);
+            this.life = 1.0;
+        }
+        update() {
+            this.velocity.y -= 0.03;
+            this.mesh.position.add(this.velocity);
+            this.life -= 0.05;
+            this.mesh.scale.setScalar(this.life);
+            if(this.life <= 0) { scene.remove(this.mesh); return false; }
+            return true;
+        }
+    }
+
+    // === 果汁粒子 ===
+    class Particle {
+        constructor(pos, color) {
+            this.mesh = new THREE.Mesh(new THREE.BoxGeometry(0.6,0.6,0.6), new THREE.MeshBasicMaterial({color:color}));
+            this.mesh.position.copy(pos);
+            this.mesh.position.add(new THREE.Vector3((Math.random()-0.5)*3, (Math.random()-0.5)*3, (Math.random()-0.5)*3));
+            this.vel = new THREE.Vector3((Math.random()-0.5), Math.random()+0.5, (Math.random()-0.5));
+            scene.add(this.mesh);
+            this.life = 1;
+        }
+        update() {
+            this.vel.y -= 0.05; this.mesh.position.add(this.vel);
+            this.mesh.rotation.x+=0.1; this.life-=0.03; this.mesh.scale.setScalar(this.life);
+            if(this.life<=0){scene.remove(this.mesh);return false;} return true;
+        }
+    }
+
+    function createPlatform(x, z, animateDrop = true, type = 'normal') {
+        const platformGroup = new THREE.Group();
+        
+        if (animateDrop) {
+            platformGroup.position.set(x, 25, z);
+            platformGroup.userData.isFalling = true;
+            platformGroup.userData.velocity = 0; 
+        } else {
+            platformGroup.position.set(x, 0, z);
+            platformGroup.userData.isFalling = false;
+        }
+
+        let scaleFactor = 1;
+        if (type !== 'iron' && platformIndex > 0 && platformIndex !== CONFIG.targetStep) {
+            scaleFactor = 0.8 + Math.random() * 0.3; 
+        }
+        
+        let shapeType = 'box'; 
+        if (type === 'normal' && platformIndex > 0 && Math.random() > 0.4) shapeType = 'cylinder';
+        if (type === 'iron') shapeType = 'box';
+
+        const colors = [0x6ea87d, 0x5e636e, 0x8ba6b0, 0xd9a88f, 0x887fa3, 0xF48FB1, 0x81D4FA];
+        let mainColor = 0xffffff;
+        
+        if (type === 'iron') {
+            mainColor = 0x424242; // 铁块深灰
+        } else if (platformIndex === 0) {
+            mainColor = 0xffffff;
+        } else if (platformIndex === CONFIG.targetStep) {
+            mainColor = 0xFFD700; shapeType = 'cylinder'; scaleFactor = 1.3;
+        } else {
+            mainColor = colors[Math.floor(Math.random() * colors.length)];
+        }
+
+        const height = CONFIG.baseHeight; 
+        const width = CONFIG.baseSize * scaleFactor;
+        
+        const colorMat = new THREE.MeshLambertMaterial({ color: mainColor });
+        const whiteMat = new THREE.MeshLambertMaterial({ color: 0xffffff }); 
+
+        if (shapeType === 'cylinder') {
+            const r = width / 2;
+            const baseGeo = new THREE.CylinderGeometry(r * 0.75, r * 0.9, height * 0.75, 32);
+            const base = new THREE.Mesh(baseGeo, whiteMat); base.position.y = (height * 0.75) / 2;
+            const capGeo = new THREE.CylinderGeometry(r, r, height * 0.25, 32);
+            const cap = new THREE.Mesh(capGeo, colorMat); cap.position.y = (height * 0.75) + (height * 0.25) / 2;
+            base.castShadow = true; base.receiveShadow = true; cap.castShadow = true; cap.receiveShadow = true;
+            platformGroup.add(base, cap);
+        } else {
+            const s = width; const h_layer = height / 3; 
+            const bottom = new THREE.Mesh(new THREE.BoxGeometry(s, h_layer, s), colorMat); bottom.position.y = h_layer / 2;
+            const middle = new THREE.Mesh(new THREE.BoxGeometry(s, h_layer, s), whiteMat); middle.position.y = h_layer + h_layer / 2;
+            const top = new THREE.Mesh(new THREE.BoxGeometry(s, h_layer, s), colorMat); top.position.y = h_layer * 2 + h_layer / 2;
+            bottom.castShadow = true; bottom.receiveShadow = true; middle.castShadow = true; middle.receiveShadow = true; top.castShadow = true; top.receiveShadow = true;
+            platformGroup.add(bottom, middle, top);
+        }
+
+        platformGroup.userData.index = platformIndex;
+        platformGroup.userData.radius = width / 2; 
+        platformGroup.userData.type = type;
+
+        if (type === 'iron') {
+            const spikeGeo = new THREE.ConeGeometry(1.5, 4, 8);
+            const spikeMat = new THREE.MeshLambertMaterial({color: 0x212121});
+            [-5, 0, 5].forEach(offset => {
+                const spike = new THREE.Mesh(spikeGeo, spikeMat);
+                spike.position.set(offset, height + 2, 0);
+                if(Math.random()>0.5) spike.rotation.y = Math.random();
+                platformGroup.add(spike);
+            });
+        }
+
+        if (platformIndex > 0 && type !== 'iron') {
+            let typeName = null; let juiceColor = 0xffffff;
+            if (platformIndex === CONFIG.targetStep) { typeName = 'watermelon_whole'; juiceColor = 0xF44336; }
+            else {
+                const fruits = [{t:'apple', c:0xFFCDD2}, {t:'orange', c:0xFFE0B2}, {t:'lemon', c:0xFFF59D}, {t:'avocado', c:0xC8E6C9}, {t:'grape', c:0xE1BEE7}, {t:'blueberry', c:0xBBDEFB}, {t:'strawberry', c:0xFF8A80}, {t:'cherry', c:0xFF5252}, {t:'pineapple', c:0xFFECB3}, {t:'pear', c:0xDCEDC8}, {t:'dragonfruit', c:0xF8BBD0}, {t:'kiwi', c:0xDCEDC8}];
+                const picked = fruits[Math.floor(Math.random() * fruits.length)];
+                if (Math.random() < 0.9) { typeName = picked.t; juiceColor = picked.c; }
+            }
+            if (typeName) {
+                const fruit = createFruit(typeName);
+                fruit.position.y = height; fruit.name = 'fruit';
+                const fruitScale = Math.min(1, scaleFactor); fruit.scale.set(fruitScale, fruitScale, fruitScale);
+                platformGroup.add(fruit);
+                platformGroup.userData.fruitType = typeName;
+                platformGroup.userData.juiceColor = juiceColor;
+            }
+        }
+        scene.add(platformGroup);
+        platforms.push(platformGroup);
+        platformIndex++;
+        if (platforms.length > 12) { const old = platforms.shift(); scene.remove(old); }
+    }
+
+    function createFruit(type) {
+        const g = new THREE.Group();
+        if (type === 'watermelon_whole') {
+            const body = new THREE.Mesh(new THREE.SphereGeometry(6, 32, 32), new THREE.MeshLambertMaterial({color: 0x2E7D32})); body.scale.set(1, 0.9, 1); body.position.y = 5.4; 
+            const stripeMat = new THREE.MeshLambertMaterial({color: 0x1B5E20}); for(let i=0; i<3; i++) { const stripe = new THREE.Mesh(new THREE.TorusGeometry(5.8, 0.3, 16, 32), stripeMat); stripe.rotation.x = Math.random() * Math.PI; stripe.rotation.y = Math.random() * Math.PI; stripe.position.y = 5.4; g.add(stripe); }
+            const stem = new THREE.Mesh(new THREE.TorusGeometry(1, 0.15, 8, 16, Math.PI), new THREE.MeshLambertMaterial({color: 0x3E2723})); stem.position.y = 10.5; stem.rotation.z = 1; g.add(body, stem);
+        } else if (type === 'avocado') {
+            const skinGeo = new THREE.SphereGeometry(2.8, 32, 16, 0, Math.PI*2, 0, Math.PI/2); const skin = new THREE.Mesh(skinGeo, new THREE.MeshLambertMaterial({color:0x2E5030})); skin.scale.set(1, 1.4, 1); skin.rotation.x = Math.PI; 
+            const flesh = new THREE.Mesh(new THREE.CircleGeometry(2.8, 32), new THREE.MeshLambertMaterial({color:0xDCEDC8})); flesh.scale.set(1, 1.4, 1); flesh.rotation.x = -Math.PI/2; flesh.position.y = 0.05;
+            const pit = new THREE.Mesh(new THREE.SphereGeometry(1.2, 32, 16), new THREE.MeshLambertMaterial({color:0x795548})); pit.scale.set(1, 1.1, 1); pit.position.y = 0.4; pit.position.z = 0.6; 
+            const subG = new THREE.Group(); subG.add(skin, flesh, pit); subG.position.y = 2.5; g.add(subG);
+        } else if (type === 'pear') {
+            const points = []; for ( let i = 0; i <= 12; i ++ ) { let w = 0; if (i < 6) w = Math.sin(i * 0.25) * 2.4; else w = 2.4 - (i-6)*0.35; if(w < 0.6) w = 0.6; if(i == 12) w = 0; points.push( new THREE.Vector2( w, i * 0.5 ) ); }
+            const geo = new THREE.LatheGeometry( points, 32 ); const pear = new THREE.Mesh( geo, new THREE.MeshLambertMaterial( { color: 0xDCE775 } ) );
+            const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 1.5), new THREE.MeshLambertMaterial({color:0x5D4037})); stem.position.y = 6; stem.rotation.z = 0.2; g.add(pear, stem);
+        } else if (type === 'strawberry') {
+            const points = []; for ( let i = 0; i <= 20; i ++ ) { const t = i / 20; const y = t * 3.5; const r = 2.0 * Math.sin(Math.PI * t) * (1 - 0.3 * t); points.push( new THREE.Vector2( r, y ) ); }
+            const body = new THREE.Mesh(new THREE.LatheGeometry(points, 32), new THREE.MeshLambertMaterial({color:0xD50000})); body.rotation.x = Math.PI; body.position.y = 3.5; 
+            const seedMat = new THREE.MeshBasicMaterial({color:0xFFEB3B}); for(let i=0; i<20; i++){ const s = new THREE.Mesh(new THREE.BoxGeometry(0.15,0.15,0.15), seedMat); const theta = Math.random()*Math.PI*2; const h = Math.random()*3 + 0.5; const r = Math.sin(h/0.4 * 0.3)*2.2 * (1 - h/0.4/15) + 0.1; s.position.set(Math.cos(theta)*r, h, Math.sin(theta)*r); g.add(s); }
+            const leafGroup = new THREE.Group(); leafGroup.position.y = 3.5; const leafMat = new THREE.MeshLambertMaterial({color:0x2E7D32}); for(let i=0; i<5; i++) { const l = new THREE.Mesh(new THREE.ConeGeometry(0.4, 1.2, 4), leafMat); l.rotation.x = Math.PI / 2.5; l.rotation.y = (i/5)*Math.PI*2; l.position.y = 0.1; leafGroup.add(l); } g.add(body, leafGroup); g.rotation.z = -0.2; g.position.y = 0.2;
+        } else if (type === 'dragonfruit') {
+            const body = new THREE.Mesh(new THREE.SphereGeometry(2.8, 32, 32), new THREE.MeshLambertMaterial({color:0xC2185B})); body.scale.set(0.9, 1.2, 0.9); body.position.y = 3.2; const scaleMat = new THREE.MeshLambertMaterial({color:0x64DD17}); for(let i=0; i<12; i++){ const s = new THREE.Mesh(new THREE.ConeGeometry(0.5, 1.5, 4), scaleMat); const theta = Math.random() * Math.PI * 2; const phi = Math.random() * Math.PI; const r = 2.7; s.position.set(r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi) * 1.2 + 3.2, r * Math.sin(phi) * Math.sin(theta)); s.lookAt(0, 3.2, 0); g.add(s); } g.add(body); g.position.y = -0.2; 
+        } else if (type === 'pineapple') {
+            const body = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 4, 16), new THREE.MeshLambertMaterial({color:0xFBC02D, flatShading: true})); body.position.y = 2; const leafMat = new THREE.MeshLambertMaterial({color:0x388E3C}); for(let i=0; i<5; i++) { const l = new THREE.Mesh(new THREE.ConeGeometry(0.8, 3, 8), leafMat); l.position.y = 4.5; l.rotation.z = (Math.random()-0.5) * 0.8; l.rotation.x = (Math.random()-0.5) * 0.8; g.add(l); } g.add(body);
+        } else if (type === 'apple') {
+            const body = new THREE.Mesh(new THREE.SphereGeometry(3, 32, 32), new THREE.MeshLambertMaterial({color:0xD32F2F})); body.position.y = 2.8; body.scale.set(1, 0.9, 1); const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 2), new THREE.MeshLambertMaterial({color:0x5D4037})); stem.position.y = 5.5; const leaf = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 16), new THREE.MeshLambertMaterial({color:0x4CAF50})); leaf.scale.set(1, 0.3, 0.3); leaf.position.set(0.5, 5.5, 0); leaf.rotation.z = Math.PI/4; g.add(body, stem, leaf);
+        } else if (type === 'orange') {
+            const body = new THREE.Mesh(new THREE.SphereGeometry(3, 32, 32), new THREE.MeshLambertMaterial({color:0xFF9800})); body.position.y = 2.8; const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 1), new THREE.MeshLambertMaterial({color:0x3E2723})); stem.position.y = 5.6; const leaf = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 0.8), new THREE.MeshLambertMaterial({color:0x2E7D32})); leaf.position.set(0.8, 5.5, 0); leaf.rotation.z = 0.5; g.add(body, stem, leaf);
+        } else if (type === 'lemon') {
+            const points = []; for ( let i = 0; i <= 10; i ++ ) points.push( new THREE.Vector2( Math.sin( i * 0.1 * Math.PI ) * 2.5, ( i - 5 ) * 0.8 ) ); const lemon = new THREE.Mesh( new THREE.LatheGeometry( points, 32 ), new THREE.MeshLambertMaterial( { color: 0xFFEB3B } ) ); lemon.rotation.z = Math.PI / 2; lemon.position.y = 2.0; g.add( lemon );
+        } else if (type === 'grape') {
+            const mat = new THREE.MeshLambertMaterial({color:0x7B1FA2}); [[0,0,0], [1.2,0,0.5], [-1.2,0,0.5], [0,0,-1], [0.6, 1.2, 0], [-0.6, 1.2, 0], [0, 1.2, -0.8], [0, 2.4, -0.2]].forEach(p => { const grape = new THREE.Mesh(new THREE.SphereGeometry(0.8, 16, 16), mat); grape.position.set(p[0], p[1]+0.8, p[2]); g.add(grape); }); const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 1.5), new THREE.MeshLambertMaterial({color:0x5D4037})); stem.position.set(0, 3.8, -0.2); g.add(stem);
+        } else if (type === 'blueberry') {
+            const body = new THREE.Mesh(new THREE.SphereGeometry(1.8, 32, 32), new THREE.MeshLambertMaterial({color:0x303F9F})); body.position.y = 1.7; const crown = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.6, 5), new THREE.MeshBasicMaterial({color:0x1A237E, side: THREE.DoubleSide})); crown.rotation.x = -Math.PI / 2; crown.position.y = 3.4; g.add(body, crown);
+        } else if (type === 'cherry') {
+            const mat = new THREE.MeshLambertMaterial({color:0xD50000}); const c1 = new THREE.Mesh(new THREE.SphereGeometry(1.5, 16, 16), mat); c1.position.set(-1.2, 1.5, 0); const c2 = new THREE.Mesh(new THREE.SphereGeometry(1.5, 16, 16), mat); c2.position.set(1.2, 1.5, 0.5); const stemMat = new THREE.MeshLambertMaterial({color:0x5D4037}); const stem1 = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3), stemMat); stem1.position.set(-0.6, 3, 0); stem1.rotation.z = -0.4; const stem2 = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3), stemMat); stem2.position.set(0.6, 2.8, 0.2); stem2.rotation.z = 0.4; const joint = new THREE.Mesh(new THREE.BoxGeometry(0.4,0.2,0.2), stemMat); joint.position.set(0, 4.2, 0); g.add(c1, c2, stem1, stem2, joint);
+        } else if (type === 'kiwi') {
+            const skin = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.5, 1, 32), new THREE.MeshLambertMaterial({color:0x8D6E63})); skin.rotation.z = Math.PI/2; const flesh = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 1.1, 32), new THREE.MeshLambertMaterial({color:0x76FF03})); flesh.rotation.z = Math.PI/2; const core = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1.15, 32), new THREE.MeshLambertMaterial({color:0xFFFFFF})); core.rotation.z = Math.PI/2; const seedMat = new THREE.MeshBasicMaterial({color:0x000000}); for(let i=0; i<8; i++){ const s = new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.1,1.2), seedMat); s.rotation.z = Math.PI/2; const angle = (i/8) * Math.PI * 2; s.position.set(0, Math.cos(angle)*2, Math.sin(angle)*2); g.add(s); } g.add(skin, flesh, core); g.rotation.x = Math.PI/2; g.position.y = 0.5; 
+        }
+        g.traverse(c => c.castShadow = true); 
+        return g;
+    }
+
+    function handleStart(e) {
+        if (state !== 'ready') return;
+        e.preventDefault();
+        state = 'pressing';
+        power = 0;
+        pressStartTime = Date.now();
+    }
+
+    function handleEnd(e) {
+        if (state !== 'pressing') return;
+        e.preventDefault();
+        const duration = Date.now() - pressStartTime;
+        if (duration < 200) triggerFlip(); 
+        else triggerJump(); 
+    }
+
+    function triggerFlip() {
+        state = 'flipping';
+        jumpStartTime = Date.now();
+        startPos.copy(knife.position);
+        targetPos.copy(startPos);
+        knifeBody.scale.set(1, 1, 1);
+        knifeBody.position.y = 5;
+    }
+
+    function triggerJump() {
+        state = 'jumping';
+        jumpStartTime = Date.now();
+        startPos.copy(knife.position);
+
+        const dist = Math.min(power, CONFIG.maxPower) * 2.2 + 6;
+        
+        const lastP = platforms[platforms.length-1];
+        const prevP = platforms[platforms.length-2];
+        let dirX = 0, dirZ = 0;
+        
+        if (Math.abs(lastP.position.x - prevP.position.x) > 1) dirX = lastP.position.x > prevP.position.x ? 1 : -1;
+        else dirZ = lastP.position.z > prevP.position.z ? 1 : -1;
+
+        targetPos.x = startPos.x + dist * dirX;
+        targetPos.z = startPos.z + dist * dirZ;
+        targetPos.y = CONFIG.baseHeight;
+        
+        knife.lookAt(targetPos.x, knife.position.y, targetPos.z);
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+        for(let i=particles.length-1; i>=0; i--) if(!particles[i].update()) particles.splice(i,1);
+        for(let i=sparks.length-1; i>=0; i--) if(!sparks[i].update()) sparks.splice(i,1);
+        for(let i=fragments.length-1; i>=0; i--) if(!fragments[i].update()) fragments.splice(i,1);
+
+        platforms.forEach(p => {
+            if (p.userData.isFalling) {
+                p.userData.velocity -= 0.5; p.position.y += p.userData.velocity;
+                if (p.position.y <= 0) {
+                    p.position.y = 0; p.userData.velocity = Math.abs(p.userData.velocity) * 0.2; 
+                    if (p.userData.velocity < 0.5) { p.position.y = 0; p.userData.isFalling = false; }
+                }
+            }
+        });
+
+        if(state === 'pressing') {
+            if(power < CONFIG.maxPower) power += 0.5;
+            knifeBody.position.y = 5 - (power/20);
+            knifeBody.scale.y = 1 - (power/100);
+            knifeBody.scale.x = 1 + (power/200);
+            knifeBody.scale.z = 1 + (power/200);
+        }
+
+        if (state === 'flipping') {
+            const progress = (Date.now() - jumpStartTime) / 1000 / CONFIG.flipSpeed;
+            if (progress < 1) {
+                knifeBody.rotation.x = -progress * Math.PI * 2;
+                knife.position.y = startPos.y + Math.sin(progress * Math.PI) * CONFIG.flipHeight;
+            } else {
+                state = 'ready'; knifeBody.rotation.x = 0; knife.position.y = CONFIG.baseHeight;
+            }
+        }
+
+        if (state === 'jumping') {
+            const progress = (Date.now() - jumpStartTime) / 1000 / CONFIG.speed;
+            if(progress < 1) {
+                knife.position.lerpVectors(startPos, targetPos, progress);
+                knife.position.y = startPos.y + Math.sin(progress * Math.PI) * CONFIG.jumpHeight;
+                knifeBody.rotation.x = -progress * Math.PI * 2;
+                knifeBody.scale.set(1,1,1);
+            } else {
+                state = 'landed'; knife.position.copy(targetPos); knife.position.y = CONFIG.baseHeight;
+                knifeBody.rotation.x = 0; knifeBody.position.y = 5; 
+                checkLanding();
+            }
+        }
+
+        const offset = new THREE.Vector3(-35, 45, 35);
+        let camPos = knife.position.clone().add(offset);
+        
+        // 震动特效
+        if(shakeIntensity > 0) {
+            camPos.add(new THREE.Vector3((Math.random()-0.5)*shakeIntensity, (Math.random()-0.5)*shakeIntensity, (Math.random()-0.5)*shakeIntensity));
+            shakeIntensity *= 0.9; 
+            if(shakeIntensity < 0.1) shakeIntensity = 0;
+        }
+
+        camera.position.lerp(camPos, 0.1);
+        const lookTgt = knife.position.clone().add(new THREE.Vector3(10,0,-10));
+        cameraLookAt.lerp(lookTgt, 0.1);
+        camera.lookAt(cameraLookAt);
+
+        renderer.render(scene, camera);
+    }
+
+    // === 核心逻辑：崩刀效果 ===
+    function breakKnife() {
+        // 1. 隐藏原刀
+        knife.visible = false;
+        
+        // 2. 震动屏幕
+        shakeIntensity = 2.5;
+
+        // 3. 产生火花
+        for(let i=0; i<30; i++) sparks.push(new Spark(knife.position.clone()));
+
+        // 4. 克隆并生成碎片 (刀柄 + 刀身 分离)
+        
+        // 刀片碎片
+        const bladeGeo = new THREE.BoxGeometry(0.5, 8, 12);
+        const bladeMesh = new THREE.Mesh(bladeGeo, new THREE.MeshLambertMaterial({color: 0x888888})); // 变灰
+        bladeMesh.position.copy(knife.position).add(new THREE.Vector3(0, 5, 0));
+        bladeMesh.rotation.copy(knife.rotation);
+        // 向左上方弹飞
+        fragments.push(new Fragment(bladeMesh, new THREE.Vector3(-0.5, 1.2, 0.5), new THREE.Vector3(0.2, 0.1, 0)));
+
+        // 刀柄碎片
+        const handleGeo = new THREE.CylinderGeometry(1.2, 1.2, 7, 16);
+        const handleMesh = new THREE.Mesh(handleGeo, new THREE.MeshLambertMaterial({color: 0x374151}));
+        handleMesh.position.copy(knife.position).add(new THREE.Vector3(0, 8, -4));
+        handleMesh.rotation.set(Math.PI/2, 0, 0); // 初始旋转
+        // 向右后方弹飞
+        fragments.push(new Fragment(handleMesh, new THREE.Vector3(0.5, 1.0, -0.5), new THREE.Vector3(-0.1, 0.2, 0.1)));
+
+        // 5. 显示 Game Over
+        failTitleEl.innerText = "刀刃崩断！";
+        failDescEl.innerText = "坚硬的铁块摧毁了你的武器";
+        gameOverEl.style.display = 'block';
+    }
+
+    function checkLanding() {
+        let landedPlatform = null;
+        let minDist = Infinity;
+
+        for (let i = platforms.length - 1; i >= Math.max(0, platforms.length - 4); i--) {
+            const p = platforms[i];
+            const dist = knife.position.distanceTo(new THREE.Vector3(p.position.x, CONFIG.baseHeight, p.position.z));
+            if (dist < minDist) { minDist = dist; landedPlatform = p; }
+        }
+
+        const safeRadius = landedPlatform.userData.radius + 1.5; 
+
+        if(minDist < safeRadius) { 
+            // 判定：踩到铁块 -> 崩刀！
+            if (landedPlatform.userData.type === 'iron') {
+                state = 'broken';
+                breakKnife(); // 调用崩刀特效
+                return;
+            }
+
+            // 正常落地
+            const left = CONFIG.targetStep - landedPlatform.userData.index;
+            stepNumEl.innerText = left > 0 ? left : 0;
+
+            if(landedPlatform.userData.fruitType) {
+                for(let i=0;i<40;i++) particles.push(new Particle(knife.position.clone().add(new THREE.Vector3(0,3,0)), landedPlatform.userData.juiceColor));
+                const f = landedPlatform.getObjectByName('fruit'); if(f) landedPlatform.remove(f);
+            }
+
+            if(landedPlatform.userData.index >= CONFIG.targetStep) { victoryEl.style.display = 'block'; return; }
+
+            spawnNext();
+            state = 'ready'; power = 0;
+        } else {
+            // 落空 -> 掉落
+            state = 'falling';
+            failTitleEl.innerText = "哎呀！掉下去了";
+            failDescEl.innerText = "下一次跳准点哦";
+            fall();
+        }
+    }
+
+    function spawnNext() {
+        const last = platforms[platforms.length-1];
+        if(last.userData.index >= CONFIG.targetStep) return;
+        const dir = Math.random()>0.5 ? 0:1;
+        const isTrap = Math.random() < 0.25 && (CONFIG.targetStep - last.userData.index > 3);
+
+        if (isTrap) {
+            const dist1 = 20 + Math.random() * 10; 
+            let x1 = last.position.x, z1 = last.position.z;
+            if(dir === 0) x1 += dist1; else z1 -= dist1;
+            createPlatform(x1, z1, true, 'iron');
+
+            const dist2 = 24 + Math.random() * 12; 
+            let x2 = x1, z2 = z1;
+            if(dir === 0) x2 += dist2; else z2 -= dist2;
+            setTimeout(() => { createPlatform(x2, z2, true, 'normal'); }, 100);
+        } else {
+            const d = 22 + Math.random() * 28; 
+            let nx=last.position.x, nz=last.position.z;
+            if(dir===0) nx+=d; else nz-=d;
+            createPlatform(nx, nz, true, 'normal');
+        }
+    }
+
+    function fall() {
+        const t = setInterval(()=>{
+            knife.position.y -= 1.5; knifeBody.rotation.x += 0.2; knifeBody.rotation.z += 0.1;
+            if(knife.position.y < -20) { clearInterval(t); gameOverEl.style.display = 'block'; }
+        }, 16);
+    }
+
+    window.restartGame = function() {
+        state = 'ready'; platformIndex = 0; stepNumEl.innerText = CONFIG.targetStep;
+        gameOverEl.style.display = 'none'; victoryEl.style.display = 'none';
+        platforms.forEach(p=>scene.remove(p)); platforms=[];
+        if(knife) scene.remove(knife); 
+        fragments.forEach(f=>scene.remove(f.mesh)); fragments=[]; // 清除碎片
+        sparks.forEach(s=>scene.remove(s.mesh)); sparks=[]; // 清除火花
+
+        createPlatform(0,0, false); createPlatform(28,0, false); createKnife();
+        knife.visible = true; // 确保刀可见
+        camera.position.set(-45, 60, 45); cameraLookAt.set(0,0,0);
+    }
+
+    function onWindowResize() {
+        camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    init();
+</script>
+</body>
+</html>
